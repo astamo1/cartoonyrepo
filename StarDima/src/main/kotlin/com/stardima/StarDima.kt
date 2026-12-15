@@ -493,61 +493,70 @@ class StarDima : MainAPI() {
         Log.d("StarDima", "loadLinks: $data")
         var found = false
 
-        // --- Case 1: hyperwatching.com iframe URL (most common from episodes)
-        if (data.contains("hyperwatching.com/iframe/")) {
+        fun isHyperwatchingUrl(url: String): Boolean {
+            return url.contains("hyperwatching.com/iframe/", true) ||
+                url.contains("hyperwatching.com/watch/", true)
+        }
+
+        // Case 1: Hyperwatching iframe or watch URL.
+        if (isHyperwatchingUrl(data)) {
             found = tryHyperwatching(data, subtitleCallback, callback)
             if (found) return true
         }
 
-        // --- Case 2: stardima.com play page — extract and route
+        // Case 2: Stardima play page — extract and route its player URLs.
         if (!found && data.startsWith(mainUrl)) {
             try {
                 val resp = app.get(data, headers = hdrs())
-                val doc  = resp.document
+                val doc = resp.document
                 val html = resp.text
 
-                // iframes on the play page
                 for (iframe in doc.select("iframe[src]")) {
                     val src = iframe.attr("abs:src").trim()
                     if (src.isBlank() || !src.startsWith("http") || src == data) continue
-                    if (src.contains("hyperwatching.com/iframe/")) {
-                        if (tryHyperwatching(src, subtitleCallback, callback)) { found = true; break }
-                    } else {
-                        if (loadExtractor(src, data, subtitleCallback, callback)) { found = true; break }
+
+                    if (isHyperwatchingUrl(src)) {
+                        if (tryHyperwatching(src, subtitleCallback, callback)) {
+                            found = true
+                            break
+                        }
+                    } else if (loadExtractor(src, data, subtitleCallback, callback)) {
+                        found = true
+                        break
                     }
                 }
 
-                // data-url watch buttons
                 if (!found) {
                     for (el in doc.select("[data-url]")) {
-                        val wu = el.attr("data-url").trim()
-                        if (!wu.startsWith("http")) continue
-                        if (wu.contains("hyperwatching.com/iframe/")) {
-                            if (tryHyperwatching(wu, subtitleCallback, callback)) { found = true; break }
-                        } else {
-                            if (loadExtractor(wu, data, subtitleCallback, callback)) { found = true; break }
+                        val watchUrl = el.attr("data-url").trim()
+                        if (!watchUrl.startsWith("http")) continue
+
+                        if (isHyperwatchingUrl(watchUrl)) {
+                            if (tryHyperwatching(watchUrl, subtitleCallback, callback)) {
+                                found = true
+                                break
+                            }
+                        } else if (loadExtractor(watchUrl, data, subtitleCallback, callback)) {
+                            found = true
+                            break
                         }
                     }
                 }
 
-                // regex fallback on raw HTML
                 if (!found) found = tryExtractStreams(html, data, callback)
-
             } catch (t: Throwable) {
                 Log.e("StarDima", "loadLinks play page: ${t.message}")
             }
         }
 
-        // --- Case 3: direct extractor for any other URL
+        // Case 3: direct extractor fallback for other URLs.
         if (!found) {
             try {
                 if (loadExtractor(data, mainUrl, subtitleCallback, callback)) found = true
             } catch (_: Throwable) {}
         }
 
-        if (!found) {
-            Log.w("StarDima", "No stream found: $data")
-        }
+        if (!found) Log.w("StarDima", "No stream found: $data")
         return found
     }
 
@@ -569,10 +578,10 @@ class StarDima : MainAPI() {
             val normalizedUrl = if (iframeUrl.contains("?")) iframeUrl
                                 else "$iframeUrl?user_id=0&subscriptionActive=false"
 
-            val videoId = iframeUrl
-                .substringAfter("/iframe/")
-                .substringBefore("?")
-                .trim()
+            val videoId = Regex(
+                """https?://(?:www\.)?hyperwatching\.com/(?:iframe|watch)/([^/?#]+)""",
+                RegexOption.IGNORE_CASE
+            ).find(iframeUrl)?.groupValues?.getOrNull(1) ?: ""
 
             if (videoId.isBlank()) return false
 
