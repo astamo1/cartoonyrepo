@@ -72,6 +72,12 @@ class StarDima : MainAPI() {
         ).containsMatchIn(url)
     }
 
+    private fun isLulustreamUrl(url: String): Boolean {
+        return url.startsWith("http", ignoreCase = true) &&
+            Regex("""https?://(?:www\\.)?lulustream[^/\\s]*""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(url)
+    }
+
     private fun isLikelyEmbedUrl(url: String): Boolean {
         if (!url.startsWith("http")) return false
         if (isImageAsset(url)) return false
@@ -520,7 +526,9 @@ class StarDima : MainAPI() {
                             found = true
                             break
                         }
-                    } else if (loadExtractor(src, data, subtitleCallback, callback)) {
+                    } else if (isLulustreamUrl(src) &&
+                        loadExtractor(src, data, subtitleCallback, callback)
+                    ) {
                         found = true
                         break
                     }
@@ -536,7 +544,9 @@ class StarDima : MainAPI() {
                                 found = true
                                 break
                             }
-                        } else if (loadExtractor(watchUrl, data, subtitleCallback, callback)) {
+                        } else if (isLulustreamUrl(watchUrl) &&
+                            loadExtractor(watchUrl, data, subtitleCallback, callback)
+                        ) {
                             found = true
                             break
                         }
@@ -550,7 +560,7 @@ class StarDima : MainAPI() {
         }
 
         // Case 3: direct extractor fallback for other URLs.
-        if (!found) {
+        if (!found && isLulustreamUrl(data)) {
             try {
                 if (loadExtractor(data, mainUrl, subtitleCallback, callback)) found = true
             } catch (_: Throwable) {}
@@ -613,9 +623,8 @@ class StarDima : MainAPI() {
             for (m in providerUrlRegex.findAll(iframeHtml)) {
                 val providerUrl = m.value.trim()
                 if (isImageAsset(providerUrl)) continue
-                if (isSafeFallbackUrl(providerUrl)) providerCandidates.add(providerUrl)
-                if (providerUrl.startsWith("http") &&
-                    (isExtractorHost(providerUrl) || isLikelyEmbedUrl(providerUrl)) &&
+                if (isLulustreamUrl(providerUrl)) providerCandidates.add(providerUrl)
+                if (isLulustreamUrl(providerUrl) &&
                     loadExtractor(providerUrl, normalizedUrl, subtitleCallback, callback)
                 ) found = true
             }
@@ -623,9 +632,8 @@ class StarDima : MainAPI() {
             val launchIframeRegex = Regex("""launchIframe\(\s*["'](https?://[^"']+)["']\s*\)""")
             for (m in launchIframeRegex.findAll(iframeHtml)) {
                 val embeddedUrl = m.groupValues[1].trim()
-                if (isSafeFallbackUrl(embeddedUrl)) providerCandidates.add(embeddedUrl)
-                if (embeddedUrl.startsWith("http") &&
-                    (isExtractorHost(embeddedUrl) || isLikelyEmbedUrl(embeddedUrl)) &&
+                if (isLulustreamUrl(embeddedUrl)) providerCandidates.add(embeddedUrl)
+                if (isLulustreamUrl(embeddedUrl) &&
                     loadExtractor(embeddedUrl, normalizedUrl, subtitleCallback, callback)
                 ) found = true
             }
@@ -655,7 +663,14 @@ class StarDima : MainAPI() {
                 val sid = (el.attr("data-link-id").ifBlank { null }
                     ?: el.attr("data-server-id").ifBlank { null }
                     ?: el.attr("data-id").ifBlank { null })?.trim()
-                if (!sid.isNullOrBlank()) serverIds.add(sid)
+                if (!sid.isNullOrBlank()) {
+                    serverIds.add(sid)
+                    val label = listOf(
+                        el.attr("data-name"), el.attr("data-server-name"),
+                        el.attr("title"), el.text()
+                    ).firstOrNull { it.contains("lulu", ignoreCase = true) }
+                    if (!label.isNullOrBlank()) serverNameById[sid] = label.trim()
+                }
             }
 
             // Pattern 2: server_link_id in JS
@@ -686,34 +701,22 @@ class StarDima : MainAPI() {
 
             // If no server IDs found, try a generic first request without server_link_id.
             // Do not return early; providerCandidates fallback is handled below.
-            if (serverIds.isEmpty()) {
-                // Some versions of hyperwatching return the link directly
-                found = tryHyperwatchingPost(
-                    videoId, null, csrfToken, normalizedUrl, null, subtitleCallback, callback
-                ) || found
-
-                // Last-resort: try loadExtractor on the iframe URL directly
-                if (!found && loadExtractor(normalizedUrl, mainUrl, subtitleCallback, callback)) found = true
+            // Only request server IDs explicitly identified as Lulustream.
+            val luluServerIds = serverIds.filter { sid ->
+                serverNameById[sid]?.contains("lulu", ignoreCase = true) == true
             }
-            else {
-                // Try each server ID and keep all successful sources (don't stop on first success).
-                for (sid in serverIds) {
-                    val sidFound = tryHyperwatchingPost(
-                        videoId, sid, csrfToken, normalizedUrl, serverNameById[sid], subtitleCallback, callback
-                    )
-                    if (sidFound) found = true
-                }
-            }
-
-            // If still nothing, try loadExtractor on the iframe
-            if (!found) {
-                found = loadExtractor(normalizedUrl, mainUrl, subtitleCallback, callback)
+            for (sid in luluServerIds) {
+                val sidFound = tryHyperwatchingPost(
+                    videoId, sid, csrfToken, normalizedUrl, serverNameById[sid],
+                    subtitleCallback, callback
+                )
+                if (sidFound) found = true
             }
 
             // Final fallback: expose embedded provider links so user never gets "No links found".
             if (!found && providerCandidates.isNotEmpty()) {
                 for (u in providerCandidates.take(5)) {
-                    if (!isSafeFallbackUrl(u)) continue
+                    if (!isLulustreamUrl(u)) continue
                     val type = if (u.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     callback(newExtractorLink(name, "$name Server", u, type) {
                         this.referer = normalizedUrl
@@ -787,7 +790,7 @@ class StarDima : MainAPI() {
             val candidates = linkedSetOf<String>()
             fun addCandidate(url: String?) {
                 val clean = url?.trim().orEmpty()
-                if (isPlayableCandidate(clean) || isExtractorHost(clean)) candidates.add(clean)
+                if (isLulustreamUrl(clean) || isPlayableCandidate(clean)) candidates.add(clean)
             }
             fun addDecodedParams(url: String) {
                 val query = url.substringAfter("?", "")
@@ -805,7 +808,7 @@ class StarDima : MainAPI() {
 
             // Some watch URLs wrap the real host inside query params (e.g. strema.top/?id=<lulustream-url>)
             for (u in candidates.toList()) {
-                if (isExtractorHost(u)) {
+                if (isLulustreamUrl(u)) {
                     if (loadExtractor(u, watchUrl, subtitleCallback, callback)) return true
                     if (loadExtractor(u, referer, subtitleCallback, callback)) return true
                     if (loadExtractor(u, mainUrl, subtitleCallback, callback)) return true
@@ -885,7 +888,7 @@ class StarDima : MainAPI() {
                     addDecodedParams(m.value)
                 }
                 for (u in candidates.toList()) {
-                    if (!isExtractorHost(u)) continue
+                    if (!isLulustreamUrl(u)) continue
                     if (loadExtractor(u, watchUrl, subtitleCallback, callback)) return true
                     if (loadExtractor(u, referer, subtitleCallback, callback)) return true
                 }
@@ -895,18 +898,15 @@ class StarDima : MainAPI() {
             for (iframe in watchDoc?.select("iframe[src]").orEmpty()) {
                 val iSrc = iframe.attr("abs:src").trim()
                 if (iSrc.isBlank() || !iSrc.startsWith("http")) continue
+                if (!isLulustreamUrl(iSrc)) continue
                 if (loadExtractor(iSrc, watchUrl, subtitleCallback, callback)) return true
-                try {
-                    val iResp = app.get(iSrc, headers = mapOf("User-Agent" to desktopUa, "Referer" to watchUrl))
-                    if (tryExtractStreams(iResp.text, iSrc, callback)) return true
-                } catch (_: Throwable) {}
             }
 
             // FINAL FALLBACK: emit candidates as raw links so user never gets "No Links Found".
             if (candidates.isNotEmpty()) {
                 Log.d("StarDima", "No extractor matched, emitting ${candidates.size} raw candidates")
                 for (u in candidates.take(5)) {
-                    if (!isSafeFallbackUrl(u)) continue
+                    if (!isLulustreamUrl(u) && !isPlayableCandidate(u)) continue
                     val type = if (u.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     callback(newExtractorLink(name, "$name $sourceLabel", u, type) {
                         this.referer = watchUrl
