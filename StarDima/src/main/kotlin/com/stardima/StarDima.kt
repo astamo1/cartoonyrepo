@@ -25,7 +25,7 @@ class StarDima : MainAPI() {
     private val desktopUa =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    private val hwUrl = "https://hyperwatching.com"
+    private val hwUrl = "https://v2.hyperwatching.com"
 
     private fun hdrs(referer: String = "$mainUrl/") = mapOf(
         "User-Agent"      to desktopUa,
@@ -74,7 +74,7 @@ class StarDima : MainAPI() {
 
     private fun isLulustreamUrl(url: String): Boolean {
         return url.startsWith("http", ignoreCase = true) &&
-            Regex("""https?://(?:www\\.)?lulustream[^/\\s]*""", RegexOption.IGNORE_CASE)
+            Regex("""https?://(?:www\.)?lulustream\.[a-z]{2,}(?::\d+)?(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(url)
     }
 
@@ -500,8 +500,10 @@ class StarDima : MainAPI() {
         var found = false
 
         fun isHyperwatchingUrl(url: String): Boolean {
-            return url.contains("hyperwatching.com/iframe/", true) ||
-                url.contains("hyperwatching.com/watch/", true)
+            return Regex(
+                """https?://(?:[a-z0-9-]+\.)?hyperwatching\.com/(?:iframe|watch)/""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(url)
         }
 
         // Case 1: Hyperwatching iframe or watch URL.
@@ -575,7 +577,7 @@ class StarDima : MainAPI() {
     /**
      * Full hyperwatching.com extraction flow:
      * 1. GET iframe page → extract CSRF token + server link IDs
-     * 2. POST /api/videos/{id}/link with each server_link_id
+     * 2. GET /embed/{hashid}/server/{link_id}/url for Lulustream only
      * 3. Get watch_url from response → pass to loadExtractor
      */
     private suspend fun tryHyperwatching(
@@ -589,7 +591,7 @@ class StarDima : MainAPI() {
                                 else "$iframeUrl?user_id=0&subscriptionActive=false"
 
             val videoId = Regex(
-                """https?://(?:www\.)?hyperwatching\.com/(?:iframe|watch)/([^/?#]+)""",
+                """https?://(?:[a-z0-9-]+\.)?hyperwatching\.com/(?:iframe|watch)/([^/?#]+)""",
                 RegexOption.IGNORE_CASE
             ).find(iframeUrl)?.groupValues?.getOrNull(1) ?: ""
 
@@ -659,6 +661,31 @@ class StarDima : MainAPI() {
             // Extract all server link IDs from the page
             // Pattern 1: data-link-id="535176"
             val serverIds = mutableSetOf<String>()
+
+            // Current Hyperwatching embeds its video/server list as JSON in [data-page].
+            // Jsoup decodes the HTML entities in the attribute before JSONObject parses it.
+            val pageData = iframeDoc.selectFirst("[data-page]")?.attr("data-page").orEmpty()
+            if (pageData.isNotBlank()) {
+                runCatching {
+                    val video = org.json.JSONObject(pageData)
+                        .optJSONObject("props")?.optJSONObject("video")
+                    val servers = video?.optJSONArray("servers")
+                    if (servers != null) {
+                        for (i in 0 until servers.length()) {
+                            val server = servers.optJSONObject(i) ?: continue
+                            val sid = server.opt("id")?.toString()?.trim().orEmpty()
+                            val label = server.optString("name", "").trim()
+                            if (sid.matches(Regex("\\d{1,10}"))) {
+                                serverIds.add(sid)
+                                if (label.isNotBlank()) serverNameById[sid] = label
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    Log.d("StarDima", "Unable to parse Hyperwatching data-page: ${error.message}")
+                }
+            }
+
             for (el in iframeDoc.select("[data-link-id], [data-server-id], [data-id][data-source]")) {
                 val sid = (el.attr("data-link-id").ifBlank { null }
                     ?: el.attr("data-server-id").ifBlank { null }
@@ -706,7 +733,7 @@ class StarDima : MainAPI() {
                 serverNameById[sid]?.contains("lulu", ignoreCase = true) == true
             }
             for (sid in luluServerIds) {
-                val sidFound = tryHyperwatchingPost(
+                val sidFound = tryHyperwatchingServer(
                     videoId, sid, csrfToken, normalizedUrl, serverNameById[sid],
                     subtitleCallback, callback
                 )
@@ -738,12 +765,12 @@ class StarDima : MainAPI() {
     }
 
     /**
-     * POST to /api/videos/{videoId}/link with a server_link_id.
+     * Ask Hyperwatching's player route for the selected Lulustream server URL.
      * Returns true if a playable URL was found and dispatched.
      */
-    private suspend fun tryHyperwatchingPost(
+    private suspend fun tryHyperwatchingServer(
         videoId: String,
-        serverLinkId: String?,
+        serverLinkId: String,
         csrfToken: String,
         referer: String,
         serverName: String?,
@@ -751,38 +778,35 @@ class StarDima : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         return try {
-            val body = if (serverLinkId != null)
-                "{\"server_link_id\":\"$serverLinkId\"}"
-            else "{}"
-
+            val query = referer.substringAfter("?", "").substringBefore("#")
+            val querySuffix = if (query.isBlank()) "" else "?$query"
             val reqHeaders = mutableMapOf(
                 "User-Agent"   to desktopUa,
                 "Referer"      to referer,
                 "Origin"       to hwUrl,
                 "Content-Type" to "application/json",
-                "Accept"       to "*/*"
+                "Accept"       to "application/json, text/plain, */*",
+                "X-Requested-With" to "XMLHttpRequest"
             )
             if (csrfToken.isNotBlank()) {
                 reqHeaders["X-CSRF-TOKEN"] = csrfToken
                 reqHeaders["x-csrf-token"] = csrfToken
             }
 
-            // Send JSON body with proper Content-Type: application/json
             val jsonMediaType = "application/json".toMediaType()
-            val resp = app.post(
-                "$hwUrl/api/videos/$videoId/link",
-                headers     = reqHeaders,
-                requestBody = body.toRequestBody(jsonMediaType)
+            // This is the same GET route used by Hyperwatching's web player:
+            // /embed/{hashid}/server/{link_id}/url
+            val resp = app.get(
+                "$hwUrl/embed/$videoId/server/$serverLinkId/url$querySuffix",
+                headers = reqHeaders
             )
 
             val json = org.json.JSONObject(resp.text)
-            val success = json.optBoolean("success", false) ||
-                json.optString("status").equals("completed", ignoreCase = true)
             val watchUrl = json.optString("watch_url", "").trim()
 
-            Log.d("StarDima", "HW POST result success=$success watchUrl=$watchUrl")
+            Log.d("StarDima", "Hyperwatching server response: player=${json.optString("player")}, watch URL present=${watchUrl.isNotBlank()}")
 
-            if (!success || watchUrl.isBlank()) return false
+            if (watchUrl.isBlank()) return false
 
             Log.d("StarDima", "HW watch_url: $watchUrl")
             val sourceLabel = serverName?.ifBlank { null } ?: "Server"
@@ -923,7 +947,7 @@ class StarDima : MainAPI() {
             // Avoid emitting wrapper/non-playable URLs that can freeze or crash some players.
             false
         } catch (t: Throwable) {
-            Log.e("StarDima", "tryHyperwatchingPost sid=$serverLinkId: ${t.message}")
+            Log.e("StarDima", "tryHyperwatchingServer sid=$serverLinkId: ${t.message}")
             false
         }
     }
