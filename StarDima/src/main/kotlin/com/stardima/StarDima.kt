@@ -55,7 +55,7 @@ class StarDima : MainAPI() {
     private fun isPlayableCandidate(url: String): Boolean {
         if (!url.startsWith("http")) return false
         if (isImageAsset(url)) return false
-        // Only accept direct media files as raw fallback candidates.
+        // Accept direct media files as raw fallback candidates.
         if (url.contains(".m3u8", true) || url.contains(".mp4", true)) return true
         return false
     }
@@ -528,7 +528,7 @@ class StarDima : MainAPI() {
                             found = true
                             break
                         }
-                    } else if (isLulustreamUrl(src) &&
+                    } else if (isExtractorHost(src) &&
                         loadExtractor(src, data, subtitleCallback, callback)
                     ) {
                         found = true
@@ -546,7 +546,7 @@ class StarDima : MainAPI() {
                                 found = true
                                 break
                             }
-                        } else if (isLulustreamUrl(watchUrl) &&
+                        } else if (isExtractorHost(watchUrl) &&
                             loadExtractor(watchUrl, data, subtitleCallback, callback)
                         ) {
                             found = true
@@ -562,7 +562,7 @@ class StarDima : MainAPI() {
         }
 
         // Case 3: direct extractor fallback for other URLs.
-        if (!found && isLulustreamUrl(data)) {
+        if (!found && isExtractorHost(data)) {
             try {
                 if (loadExtractor(data, mainUrl, subtitleCallback, callback)) found = true
             } catch (_: Throwable) {}
@@ -577,7 +577,7 @@ class StarDima : MainAPI() {
     /**
      * Full hyperwatching.com extraction flow:
      * 1. GET iframe page → extract CSRF token + server link IDs
-     * 2. GET /embed/{hashid}/server/{link_id}/url for Lulustream only
+     * 2. GET /embed/{hashid}/server/{link_id}/url for available providers
      * 3. Get watch_url from response → pass to loadExtractor
      */
     private suspend fun tryHyperwatching(
@@ -615,8 +615,7 @@ class StarDima : MainAPI() {
             var found = false
             val serverNameById = mutableMapOf<String, String>()
 
-            // Fast path: many pages expose the final embed URL directly (lulustream/uqload/etc).
-            // Try known extractors immediately before API dance.
+            // Fast path: try provider embeds directly before calling the player API.
             val providerCandidates = mutableSetOf<String>()
             val providerUrlRegex = Regex(
                 """https?://[^\s"'<\\]+""",
@@ -625,8 +624,8 @@ class StarDima : MainAPI() {
             for (m in providerUrlRegex.findAll(iframeHtml)) {
                 val providerUrl = m.value.trim()
                 if (isImageAsset(providerUrl)) continue
-                if (isLulustreamUrl(providerUrl)) providerCandidates.add(providerUrl)
-                if (isLulustreamUrl(providerUrl) &&
+                if (isExtractorHost(providerUrl)) providerCandidates.add(providerUrl)
+                if (isExtractorHost(providerUrl) &&
                     loadExtractor(providerUrl, normalizedUrl, subtitleCallback, callback)
                 ) found = true
             }
@@ -634,8 +633,8 @@ class StarDima : MainAPI() {
             val launchIframeRegex = Regex("""launchIframe\(\s*["'](https?://[^"']+)["']\s*\)""")
             for (m in launchIframeRegex.findAll(iframeHtml)) {
                 val embeddedUrl = m.groupValues[1].trim()
-                if (isLulustreamUrl(embeddedUrl)) providerCandidates.add(embeddedUrl)
-                if (isLulustreamUrl(embeddedUrl) &&
+                if (isExtractorHost(embeddedUrl)) providerCandidates.add(embeddedUrl)
+                if (isExtractorHost(embeddedUrl) &&
                     loadExtractor(embeddedUrl, normalizedUrl, subtitleCallback, callback)
                 ) found = true
             }
@@ -726,13 +725,18 @@ class StarDima : MainAPI() {
 
             Log.d("StarDima", "Found server IDs: $serverIds")
 
-            // If no server IDs found, try a generic first request without server_link_id.
-            // Do not return early; providerCandidates fallback is handled below.
-            // Only request server IDs explicitly identified as Lulustream.
-            val luluServerIds = serverIds.filter { sid ->
-                serverNameById[sid]?.contains("lulu", ignoreCase = true) == true
+            // Try all discovered servers, preferring Lulustream, then UQLOAD,
+            // then other named/unknown providers. Continue when one server fails.
+            val orderedServerIds = serverIds.sortedBy { sid ->
+                val label = serverNameById[sid].orEmpty()
+                when {
+                    label.contains("lulu", ignoreCase = true) -> 0
+                    label.contains("uqload", ignoreCase = true) -> 1
+                    label.isNotBlank() -> 2
+                    else -> 3
+                }
             }
-            for (sid in luluServerIds) {
+            for (sid in orderedServerIds) {
                 val sidFound = tryHyperwatchingServer(
                     videoId, sid, csrfToken, normalizedUrl, serverNameById[sid],
                     subtitleCallback, callback
@@ -740,10 +744,21 @@ class StarDima : MainAPI() {
                 if (sidFound) found = true
             }
 
-            // Final fallback: expose embedded provider links so user never gets "No links found".
+            // Final fallback: try all discovered provider embeds in preference order.
             if (!found && providerCandidates.isNotEmpty()) {
-                for (u in providerCandidates.take(5)) {
-                    if (!isLulustreamUrl(u)) continue
+                val orderedProviders = providerCandidates.sortedBy { u ->
+                    when {
+                        isLulustreamUrl(u) -> 0
+                        u.contains("uqload", ignoreCase = true) -> 1
+                        else -> 2
+                    }
+                }
+                for (u in orderedProviders.take(8)) {
+                    if (!isExtractorHost(u)) continue
+                    if (loadExtractor(u, normalizedUrl, subtitleCallback, callback)) {
+                        found = true
+                        break
+                    }
                     val type = if (u.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     callback(newExtractorLink(name, "$name Server", u, type) {
                         this.referer = normalizedUrl
@@ -765,7 +780,7 @@ class StarDima : MainAPI() {
     }
 
     /**
-     * Ask Hyperwatching's player route for the selected Lulustream server URL.
+     * Ask Hyperwatching's player route for the selected provider server URL.
      * Returns true if a playable URL was found and dispatched.
      */
     private suspend fun tryHyperwatchingServer(
@@ -814,7 +829,7 @@ class StarDima : MainAPI() {
             val candidates = linkedSetOf<String>()
             fun addCandidate(url: String?) {
                 val clean = url?.trim().orEmpty()
-                if (isLulustreamUrl(clean) || isPlayableCandidate(clean)) candidates.add(clean)
+                if (isExtractorHost(clean) || isPlayableCandidate(clean)) candidates.add(clean)
             }
             fun addDecodedParams(url: String) {
                 val query = url.substringAfter("?", "")
@@ -831,8 +846,16 @@ class StarDima : MainAPI() {
             addDecodedParams(watchUrl)
 
             // Some watch URLs wrap the real host inside query params (e.g. strema.top/?id=<lulustream-url>)
-            for (u in candidates.toList()) {
-                if (isLulustreamUrl(u)) {
+            val preferredCandidates = candidates.sortedBy { u ->
+                when {
+                    isLulustreamUrl(u) -> 0
+                    u.contains("uqload", ignoreCase = true) -> 1
+                    isExtractorHost(u) -> 2
+                    else -> 3
+                }
+            }
+            for (u in preferredCandidates) {
+                if (isExtractorHost(u)) {
                     if (loadExtractor(u, watchUrl, subtitleCallback, callback)) return true
                     if (loadExtractor(u, referer, subtitleCallback, callback)) return true
                     if (loadExtractor(u, mainUrl, subtitleCallback, callback)) return true
@@ -904,15 +927,21 @@ class StarDima : MainAPI() {
             // Harvest provider URLs from HTML and retry extractor.
             if (watchHtml.isNotBlank()) {
                 val providerRegex = Regex(
-                    """https?://(?:www\.)?(?:lulustream|uqload|krakenfiles|streamhg|earnvids|goodstream|darkibox|strema\.top)[^\s"'<\\]+""",
+                    """https?://[^\s"'<\\]+""",
                     RegexOption.IGNORE_CASE
                 )
                 for (m in providerRegex.findAll(watchHtml)) {
                     addCandidate(m.value)
                     addDecodedParams(m.value)
                 }
-                for (u in candidates.toList()) {
-                    if (!isLulustreamUrl(u)) continue
+                val htmlProviders = candidates.filter { isExtractorHost(it) }.sortedBy { u ->
+                    when {
+                        isLulustreamUrl(u) -> 0
+                        u.contains("uqload", ignoreCase = true) -> 1
+                        else -> 2
+                    }
+                }
+                for (u in htmlProviders) {
                     if (loadExtractor(u, watchUrl, subtitleCallback, callback)) return true
                     if (loadExtractor(u, referer, subtitleCallback, callback)) return true
                 }
@@ -922,7 +951,7 @@ class StarDima : MainAPI() {
             for (iframe in watchDoc?.select("iframe[src]").orEmpty()) {
                 val iSrc = iframe.attr("abs:src").trim()
                 if (iSrc.isBlank() || !iSrc.startsWith("http")) continue
-                if (!isLulustreamUrl(iSrc)) continue
+                if (!isExtractorHost(iSrc)) continue
                 if (loadExtractor(iSrc, watchUrl, subtitleCallback, callback)) return true
             }
 
@@ -930,7 +959,7 @@ class StarDima : MainAPI() {
             if (candidates.isNotEmpty()) {
                 Log.d("StarDima", "No extractor matched, emitting ${candidates.size} raw candidates")
                 for (u in candidates.take(5)) {
-                    if (!isLulustreamUrl(u) && !isPlayableCandidate(u)) continue
+                    if (!isExtractorHost(u) && !isPlayableCandidate(u)) continue
                     val type = if (u.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     callback(newExtractorLink(name, "$name $sourceLabel", u, type) {
                         this.referer = watchUrl
