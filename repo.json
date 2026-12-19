@@ -1,0 +1,8 @@
+{
+  "name": "Cartoony Repo",
+  "description": "Arabic Cartoony provider",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/astamo1/cartoonyrepo/builds/plugins-88c370b3.json"
+  ]
+}
