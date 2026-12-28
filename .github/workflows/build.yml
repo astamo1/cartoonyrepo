@@ -49,9 +49,8 @@ jobs:
           cp build/plugins.json $GITHUB_WORKSPACE/builds
           sudo apt-get update && sudo apt-get install -y jq
 
-          # Create versioned cs3 filenames per plugin and rewrite URLs in plugins.json
+          # Versioned copy per plugin, so old links keep working
           PLUGINS_JSON="$GITHUB_WORKSPACE/builds/plugins.json"
-          TMP_JSON="$GITHUB_WORKSPACE/builds/plugins.tmp.json"
           while IFS= read -r row; do
             NAME=$(echo "$row" | jq -r '.internalName')
             VER=$(echo "$row" | jq -r '.version')
@@ -62,16 +61,15 @@ jobs:
             fi
           done < <(jq -c '.[]' "$PLUGINS_JSON")
 
-          jq --arg repo "$GITHUB_REPOSITORY" \
-            'map(.url = "https://raw.githubusercontent.com/\($repo)/builds/" + .internalName + "-v" + (.version|tostring) + ".cs3")' \
-            "$PLUGINS_JSON" > "$TMP_JSON" && mv "$TMP_JSON" "$PLUGINS_JSON"
-
           SHORT_SHA=${GITHUB_SHA:0:8}
-          cp build/plugins.json $GITHUB_WORKSPACE/builds/plugins-${SHORT_SHA}.json
+          cp "$PLUGINS_JSON" "$GITHUB_WORKSPACE/builds/plugins-${SHORT_SHA}.json"
+
+          # repo.json always points at the same plugins.json path,
+          # so new versions reach the app without re-adding the repository.
           jq -n \
             --arg name "Cartoony Repo" \
             --arg desc "Arabic Cartoony provider" \
-            --arg url "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/builds/plugins-${SHORT_SHA}.json" \
+            --arg url "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/builds/plugins.json" \
             '{name: $name, description: $desc, manifestVersion: 1, pluginLists: [$url]}' \
             > $GITHUB_WORKSPACE/builds/repo.json
 
