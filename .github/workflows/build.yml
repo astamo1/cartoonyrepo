@@ -25,6 +25,13 @@ jobs:
         with:
           path: "src"
 
+      # Use the original StarDima provider source from the upstream repository.
+      - name: Restore original StarDima source
+        run: |
+          DEST="$GITHUB_WORKSPACE/src/StarDima/src/main/kotlin/com/stardima/starDima.kt"
+          curl -fsSL "https://raw.githubusercontent.com/med1245/cartoonyrepo/9043c0f6d4/StarDima/src/main/kotlin/com/stardima/StarDima.kt" -o "$DEST"
+          wc -l "$DEST"
+
       - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
