@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION", "DEPRECATION_ERROR", "NewApi")
+
 package com.stardima
 
 import com.lagradost.cloudstream3.utils.ExtractorLink
