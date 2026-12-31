@@ -1,6 +1,7 @@
 package com.stardima
 
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.Qualities
 
 internal fun tryExtractStreams(
         name: String,
@@ -9,8 +10,6 @@ internal fun tryExtractStreams(
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         var found = false
-
-        // Pattern 1: bare m3u8/mp4 URLs
         val urlRegex = Regex("""https?://[^\s"'\\]+\.(?:mp4|m3u8)(?:\?[^\s"'\\]*)?""")
         for (m in urlRegex.findAll(html)) {
             val src    = m.value
@@ -19,8 +18,6 @@ internal fun tryExtractStreams(
                 src, referer, Qualities.Unknown.value, isHls))
             found = true
         }
-
-        // Pattern 2: JSON key-value
         if (!found) {
             val jsonRegex = Regex(
                 """["'](file|url|src|stream|link|source|hls|video)["']\s*:\s*["'](https?://[^"\']+\.(?:mp4|m3u8)[^"\']*)["']""",
@@ -34,6 +31,5 @@ internal fun tryExtractStreams(
                 found = true
             }
         }
-
         return found
     }
