@@ -32,6 +32,9 @@ internal object StarDimaBrowser {
     suspend fun html(url: String, referer: String? = null, timeoutMs: Long = 30_000L): String? =
         mutex.withLock {
             val context = StarDimaPlugin.appContext ?: return null
+            // A page that ran before may have cleared Cloudflare; try plain again.
+            val quick = fetchPlain(url, referer, 8_000L)
+            if (!isChallengeHtml(quick)) return@withLock quick
             try {
                 withContext(Dispatchers.Main) { open(context, url, referer, timeoutMs) }
             } catch (_: Throwable) {
@@ -76,7 +79,34 @@ internal object StarDimaBrowser {
         } catch (_: Throwable) {
         }
         webView.webViewClient = WebViewClient()
+        attachHidden(webView, context)
         return webView
+    }
+
+    /** Puts the hidden WebView in the window so page scripts and Cloudflare run normally. */
+    private fun attachHidden(webView: WebView, context: Context) {
+        try {
+            val root = CfxSolver.currentActivity
+                ?.takeIf { !it.isFinishing }
+                ?.findViewById<android.view.ViewGroup>(android.R.id.content)
+                ?: (context as? android.app.Activity)
+                    ?.findViewById<android.view.ViewGroup>(android.R.id.content)
+            if (root != null && webView.parent == null) {
+                webView.alpha = 0f
+                webView.translationX = 10000f
+                webView.isFocusable = false
+                webView.isFocusableInTouchMode = false
+                webView.isClickable = false
+                root.addView(
+                    webView,
+                    android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private suspend fun openAndCapture(
@@ -91,6 +121,7 @@ internal object StarDimaBrowser {
         } catch (_: Throwable) {
             return SniffResult(null, emptyList())
         }
+        attachHidden(webView, context)
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView?,
@@ -121,9 +152,9 @@ internal object StarDimaBrowser {
             delay(1_200L)
             // First press play, then try the next servers if nothing plays.
             val phase = when {
-                tick < 6 -> 0
-                tick < 10 -> 1
-                tick < 14 -> 2
+                tick < 2 -> 0
+                tick < 5 -> 1
+                tick < 8 -> 2
                 else -> 3
             }
             val script = SNIFF_SCRIPT.replace("__PHASE__", phase.toString())
@@ -168,6 +199,7 @@ internal object StarDimaBrowser {
         } catch (_: Throwable) {
             return null
         }
+        attachHidden(webView, context)
         try {
             val extra = HashMap<String, String>()
             if (!referer.isNullOrBlank()) extra["Referer"] = referer
