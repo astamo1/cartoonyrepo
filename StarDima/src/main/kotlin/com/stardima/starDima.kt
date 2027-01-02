@@ -94,69 +94,100 @@ class StarDima : MainAPI() {
                     }
                 }
                 isTvShow(url) -> {
-                    val allEpisodes = mutableListOf<Episode>()
-                    val deadline = System.currentTimeMillis() + 55_000L
+                    val deadline  = System.currentTimeMillis() + 70_000L
+                    val showBase  = url.substringBefore("?").trimEnd('/')
 
                     // Season IDs only exist on the PLAYER page, not the show page.
                     val firstPlayUrl = doc.select("a[href*=/play/]").firstOrNull()
                         ?.attr("abs:href")?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { stripQuery(it).trimEnd('/') }
 
                     val playerDoc = if (!firstPlayUrl.isNullOrBlank()) {
                         try {
-                            fetchDocument(firstPlayUrl, mainUrl) ?: doc
+                            fetchDocument(firstPlayUrl, showBase) ?: doc
                         } catch (e: Throwable) {
                             Log.e("StarDima", "Failed to load player page: ${e.message}")
                             doc
                         }
                     } else doc
 
+                    // Ordered store keyed by episode page URL so every source merges.
+                    val store = LinkedHashMap<String, RawEpisode>()
+                    fun remember(href: String, name: String?, seasonNo: Int?, epNo: Int?) {
+                        val key = stripQuery(href).trimEnd('/')
+                        if (!key.startsWith("http")) return
+                        val cleanName = name?.trim().orEmpty()
+                        if (store.containsKey(key)) return
+                        store[key] = RawEpisode(
+                            watchUrl  = key,
+                            title     = cleanName.ifBlank { "الحلقة ${epNo ?: (store.size + 1)}" },
+                            parsedNum = epNo,
+                            idx       = store.size,
+                            season    = seasonNo
+                        )
+                    }
+
+                    // 1. Season API: full list with real names and numbers.
                     val seasonIds = extractAllSeasonIds(playerDoc)
                         .filter { it.length <= 8 }
-                        .take(12)
-
+                        .take(40)
+                    Log.d("StarDima", "seasonIds=$seasonIds for $url")
                     if (seasonIds.isNotEmpty()) {
                         for ((idx, sid) in seasonIds.withIndex()) {
-                            if (System.currentTimeMillis() > deadline - 15_000L) break
-                            val eps = fetchSeasonEpisodes(sid, poster)
-                            for (ep in eps) {
-                                allEpisodes.add(newEpisode(ep.data) {
-                                    name      = ep.name
-                                    episode   = ep.episode
-                                    season    = idx + 1
-                                    posterUrl = ep.posterUrl
-                                })
-                            }
+                            if (System.currentTimeMillis() > deadline - 12_000L) break
+                            val seasonDeadline = minOf(deadline - 8_000L, System.currentTimeMillis() + 25_000L)
+                            val eps = fetchSeasonEpisodes(sid, poster, seasonDeadline)
+                            Log.d("StarDima", "season $sid -> ${eps.size} episodes")
+                            for (ep in eps) remember(ep.data, ep.name, idx + 1, ep.episode)
                         }
                     }
 
-                    // Fallback: follow the "next episode" links from the player page.
-                    if (allEpisodes.isEmpty() && !firstPlayUrl.isNullOrBlank()) {
+                    // 2. Follow the "next episode" links; stops at the first known URL.
+                    if (!firstPlayUrl.isNullOrBlank() && System.currentTimeMillis() < deadline - 5_000L) {
                         try {
-                            allEpisodes.addAll(crawlNextEpisodes(firstPlayUrl, poster, deadline))
+                            val crawled = crawlNextEpisodes(firstPlayUrl, poster, deadline, store.keys)
+                            Log.d("StarDima", "crawl -> ${crawled.size} episodes")
+                            for (ep in crawled) remember(ep.data, ep.name, ep.season, ep.episode)
                         } catch (e: Throwable) {
                             Log.e("StarDima", "crawlNextEpisodes: ${e.message}")
                         }
                     }
 
-                    // HTML fallback: scrape episode links from the player page.
-                    if (allEpisodes.isEmpty()) {
-                        allEpisodes.addAll(extractEpisodesFromHtml(playerDoc, poster))
+                    // 3. Links printed on the player page.
+                    for (ep in extractEpisodesFromHtml(playerDoc, poster, showBase)) {
+                        remember(ep.data, ep.name, 1, ep.episode)
                     }
 
-                    // Last resort: at least add the one play link we found.
-                    if (allEpisodes.isEmpty() && !firstPlayUrl.isNullOrBlank()) {
-                        allEpisodes.add(newEpisode(firstPlayUrl) {
-                            name      = "الحلقة 1"
-                            episode   = 1
-                            season    = 1
-                            posterUrl = poster
-                        })
+                    // 4. Last resort: at least add the one play link we found.
+                    if (store.isEmpty() && !firstPlayUrl.isNullOrBlank()) {
+                        remember(firstPlayUrl, "الحلقة 1", 1, 1)
+                    }
+
+                    val allEpisodes = mutableListOf<Episode>()
+                    if (store.isNotEmpty()) {
+                        val ordered = store.values.sortedWith(
+                            compareBy({ it.season ?: 1 }, { it.parsedNum ?: Int.MAX_VALUE }, { it.idx })
+                        )
+                        val counters = HashMap<Int, Int>()
+                        for (rec in ordered) {
+                            val seasonNo = rec.season ?: 1
+                            val n = (counters[seasonNo] ?: 0) + 1
+                            counters[seasonNo] = n
+                            allEpisodes.add(newEpisode(rec.watchUrl) {
+                                name      = rec.title
+                                episode   = n
+                                season    = seasonNo
+                                posterUrl = poster
+                            })
+                        }
                     }
 
                     if (allEpisodes.isEmpty()) {
                         Log.w("StarDima", "No episodes at all for $url")
                         return null
                     }
+                    Log.d("StarDima", "load $url -> ${allEpisodes.size} episodes")
 
                     newTvSeriesLoadResponse(title, url, TvType.TvSeries, allEpisodes) {
                         this.posterUrl = poster
