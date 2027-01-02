@@ -95,6 +95,7 @@ class StarDima : MainAPI() {
                 }
                 isTvShow(url) -> {
                     val allEpisodes = mutableListOf<Episode>()
+                    val deadline = System.currentTimeMillis() + 55_000L
 
                     // Season IDs only exist on the PLAYER page, not the show page.
                     val firstPlayUrl = doc.select("a[href*=/play/]").firstOrNull()
@@ -110,9 +111,12 @@ class StarDima : MainAPI() {
                     } else doc
 
                     val seasonIds = extractAllSeasonIds(playerDoc)
+                        .filter { it.length <= 8 }
+                        .take(12)
 
                     if (seasonIds.isNotEmpty()) {
                         for ((idx, sid) in seasonIds.withIndex()) {
+                            if (System.currentTimeMillis() > deadline - 15_000L) break
                             val eps = fetchSeasonEpisodes(sid, poster)
                             for (ep in eps) {
                                 allEpisodes.add(newEpisode(ep.data) {
@@ -122,6 +126,15 @@ class StarDima : MainAPI() {
                                     posterUrl = ep.posterUrl
                                 })
                             }
+                        }
+                    }
+
+                    // Fallback: follow the "next episode" links from the player page.
+                    if (allEpisodes.isEmpty() && !firstPlayUrl.isNullOrBlank()) {
+                        try {
+                            allEpisodes.addAll(crawlNextEpisodes(firstPlayUrl, poster, deadline))
+                        } catch (e: Throwable) {
+                            Log.e("StarDima", "crawlNextEpisodes: ${e.message}")
                         }
                     }
 
