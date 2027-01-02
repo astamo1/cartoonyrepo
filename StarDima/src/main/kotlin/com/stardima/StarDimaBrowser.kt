@@ -211,15 +211,23 @@ internal object StarDimaBrowser {
         val deadline = System.currentTimeMillis() + timeoutMs
         var best = ""
         var last = ""
+        var firstRealAt = 0L
         while (System.currentTimeMillis() < deadline) {
-            delay(1_500L)
+            delay(700L)
             val html = readHtml(webView)
             if (html.isNullOrBlank()) continue
+            if (isChallengeHtml(html)) {
+                last = ""
+                continue
+            }
+            val now = System.currentTimeMillis()
+            if (firstRealAt == 0L) firstRealAt = now
             if (html.length > best.length) best = html
-            // A real page stops changing; a challenge page keeps changing.
-            if (html == last && !isChallengeHtml(html) && html.length > 1_500) return html
+            // Wait for the page scripts (episode lists, season tabs) to finish:
+            // return once the HTML stops changing, or 3s after the first real page.
+            if (html.length > 1_500 && html == last) return html
+            if (html.length > 1_500 && now - firstRealAt > 3_000L) return html
             last = html
-            if (!isChallengeHtml(html) && html.length > 2_000) return html
         }
         return best.ifBlank { null }
     }
