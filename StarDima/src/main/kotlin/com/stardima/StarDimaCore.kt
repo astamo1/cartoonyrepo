@@ -28,12 +28,20 @@ internal const val HW_URL = "https://hyperwatching.com"
 /** True when the HTML is Cloudflare's challenge page and not a real page. */
 internal fun isChallengeHtml(html: String?): Boolean {
     if (html.isNullOrBlank()) return true
-    val head = html.take(4000)
-    return head.contains("Just a moment", ignoreCase = true) ||
-        head.contains("cf-challenge", ignoreCase = true) ||
-        head.contains("challenge-platform", ignoreCase = true) ||
-        head.contains("Attention Required", ignoreCase = true) ||
-        head.contains("Checking your browser", ignoreCase = true)
+    val head = html.take(8000)
+    if (head.contains("<title>Just a moment", ignoreCase = true) ||
+        head.contains("Just a moment...", ignoreCase = true) ||
+        head.contains("Checking your browser", ignoreCase = true) ||
+        head.contains("Attention Required! | Cloudflare", ignoreCase = true) ||
+        head.contains("cf-browser-verification", ignoreCase = true) ||
+        head.contains("window._cf_chl_opt", ignoreCase = true) ||
+        head.contains("id=\"challenge-form\"", ignoreCase = true) ||
+        head.contains("Performing security verification", ignoreCase = true)
+    ) return true
+    // Real pages are big; small pages with challenge words are still a challenge.
+    return html.length < 4000 &&
+        (head.contains("challenge-platform", ignoreCase = true) ||
+            head.contains("cf-challenge", ignoreCase = true))
 }
 
 internal fun cookiesFor(url: String): String? = try {
