@@ -6,11 +6,11 @@ android {
 }
 
 dependencies {
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // material is included for completeness; not directly used by plugin logic
 }
 
 // Use an integer for version numbers
-version = 11
+version = 12
 
 cloudstream {
     description = "Arabic cartoons, anime, series, and movies from stardima.com"

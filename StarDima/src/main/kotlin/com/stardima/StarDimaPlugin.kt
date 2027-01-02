@@ -8,6 +8,11 @@ import com.lagradost.cloudstream3.plugins.Plugin
 class StarDimaPlugin : Plugin() {
     override fun load(context: Context) {
         appContext = context
+        runCatching { CfxSolver.attach(context) }
+        runCatching { registerExtractorAPI(StarDimaLuluStreamExtractor()) }
+        runCatching { registerExtractorAPI(StarDimaLuluvdoExtractor()) }
+        runCatching { registerExtractorAPI(UqloadExtractor()) }
+        runCatching { registerExtractorAPI(StreamHgExtractor()) }
         registerMainAPI(StarDima())
     }
 
