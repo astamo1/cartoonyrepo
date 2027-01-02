@@ -2,7 +2,6 @@ package com.stardima
 
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.app
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.getQualityFromName
@@ -12,11 +11,16 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
 /**
- * StarDima core helpers. Pages are read with a plain request first; when
- * Cloudflare stops it, the URL is opened in one hidden WebView.
+ * StarDima core helpers.
+ *
+ * stardima.com answers plain HTTP clients with the Cloudflare "Just a moment..."
+ * page. A hidden WebView passes the challenge once and keeps the cookie;
+ * plain requests then reuse that cookie and are fast.
  */
+
 internal const val DESKTOP_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
 internal const val SITE_HOST = "stardima.com"
 internal const val SITE_URL = "https://www.stardima.com"
 internal const val HW_URL = "https://hyperwatching.com"
@@ -51,22 +55,50 @@ internal fun siteHeaders(url: String, referer: String? = null): Map<String, Stri
     return headers
 }
 
-/** Page HTML: plain request first, hidden browser when Cloudflare stops it. */
+/** Fast plain request with browser headers and the saved Cloudflare cookie. */
+internal suspend fun fetchPlain(
+    url: String,
+    referer: String? = null,
+    timeoutMs: Long = 10_000L
+): String? = runCatching {
+    withTimeoutOrNull(timeoutMs) {
+        app.get(
+            url,
+            headers = siteHeaders(url, referer),
+            allowRedirects = true
+        ).text
+    }
+}.getOrNull()
+
+private val htmlCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+private const val HTML_CACHE_MS = 90_000L
+
+internal fun cacheHtml(url: String, html: String) {
+    if (html.isBlank()) return
+    try {
+        if (htmlCache.size > 30) htmlCache.clear()
+        htmlCache[url] = html to System.currentTimeMillis()
+    } catch (_: Throwable) {
+    }
+}
+
+/** Page HTML: cookie fast path first, hidden browser when Cloudflare stops it. */
 internal suspend fun fetchHtml(url: String, referer: String? = null): String? {
-    val plain = runCatching {
-        withTimeoutOrNull(15_000L) {
-            app.get(
-                url,
-                headers = siteHeaders(url, referer),
-                interceptor = CloudflareKiller(),
-                allowRedirects = true
-            ).text
-        }
-    }.getOrNull()
-    if (!isChallengeHtml(plain)) return plain
+    htmlCache[url]?.let { (html, time) ->
+        if (System.currentTimeMillis() - time < HTML_CACHE_MS) return html
+    }
+    val plain = fetchPlain(url, referer, 10_000L)
+    if (!isChallengeHtml(plain)) {
+        plain?.let { cacheHtml(url, it) }
+        return plain
+    }
+
     val fromBrowser = StarDimaBrowser.html(url, referer)
-    if (!isChallengeHtml(fromBrowser)) return fromBrowser
-    return plain ?: fromBrowser
+    if (!isChallengeHtml(fromBrowser)) {
+        fromBrowser?.let { cacheHtml(url, it) }
+        return fromBrowser
+    }
+    return fromBrowser ?: plain
 }
 
 internal suspend fun fetchDocument(url: String, referer: String? = null): Document? =
@@ -91,6 +123,7 @@ internal suspend fun MainAPI.emitMediaLink(
         headers["Origin"] = SITE_URL
     }
     cookiesFor(url)?.let { headers["Cookie"] = it }
+
     callback(
         newExtractorLink(
             source = name,
@@ -105,22 +138,30 @@ internal suspend fun MainAPI.emitMediaLink(
     )
 }
 
+// ---------------------------------------------------------------------------
+// Address helpers.
+// ---------------------------------------------------------------------------
+
 private val STATIC_REQUEST = Regex(
     """\.(js|mjs|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|otf|map|vtt|srt|aac|m4s|ts|json|wasm)(\?|$)""",
     RegexOption.IGNORE_CASE
 )
+
 private val NOISE_HOSTS = listOf(
     "google", "gstatic", "googleapis", "cloudflare", "doubleclick",
     "googletagmanager", "google-analytics", "facebook", "yandex", "clarity.ms",
     "hotjar", "sentry", "jsdelivr", "unpkg", "cdnjs", "bootstrap",
     "fontawesome", "jquery", "stardima.app"
 )
+
 internal fun isNoiseHost(url: String): Boolean {
     val lower = url.lowercase()
     return NOISE_HOSTS.any { lower.contains(it) }
 }
+
 internal fun stripQuery(url: String): String =
     url.substringBefore("#").substringBefore("?")
+
 /** True for a direct video file address (.mp4, .m3u8, ...). */
 internal fun isMediaFileUrl(url: String): Boolean {
     if (!url.startsWith("http", ignoreCase = true)) return false
@@ -128,6 +169,7 @@ internal fun isMediaFileUrl(url: String): Boolean {
     val path = stripQuery(url).lowercase()
     return Regex("""\.(mp4|mkv|webm|mov|m4v|m3u8|m3u)$""").containsMatchIn(path)
 }
+
 /** Makes a relative or escaped address absolute. */
 internal fun absolutizeUrl(rawIn: String?): String? {
     var raw = rawIn?.trim() ?: return null
@@ -139,6 +181,7 @@ internal fun absolutizeUrl(rawIn: String?): String? {
     if (!raw.startsWith("http", ignoreCase = true)) return null
     return raw
 }
+
 /** True when a request made by the page can be a stream or an API answer. */
 internal fun isInterestingRequest(url: String): Boolean {
     if (!url.startsWith("http", ignoreCase = true)) return false
@@ -147,14 +190,21 @@ internal fun isInterestingRequest(url: String): Boolean {
     if (STATIC_REQUEST.containsMatchIn(path) && !isMediaFileUrl(url)) return false
     return true
 }
+
+// ---------------------------------------------------------------------------
+// Hyperwatching helpers (shared by the iframe player flow).
+// ---------------------------------------------------------------------------
+
 internal fun isImageAsset(url: String) =
     url.contains(".svg", true) || url.contains(".png", true) ||
         url.contains(".jpg", true) || url.contains(".jpeg", true) || url.contains(".webp", true)
+
 internal fun isPlayableCandidate(url: String): Boolean {
     if (!url.startsWith("http")) return false
     if (isImageAsset(url)) return false
     return url.contains(".m3u8", true) || url.contains(".mp4", true)
 }
+
 internal fun isExtractorHost(url: String): Boolean {
     if (!url.startsWith("http")) return false
     return Regex(
@@ -162,6 +212,7 @@ internal fun isExtractorHost(url: String): Boolean {
         RegexOption.IGNORE_CASE
     ).containsMatchIn(url)
 }
+
 internal fun isLikelyEmbedUrl(url: String): Boolean {
     if (!url.startsWith("http")) return false
     if (isImageAsset(url)) return false
@@ -172,5 +223,6 @@ internal fun isLikelyEmbedUrl(url: String): Boolean {
         lowered.contains("/watch/") ||
         lowered.contains("/iframe/")
 }
+
 internal fun isSafeFallbackUrl(url: String): Boolean =
     isPlayableCandidate(url) || isExtractorHost(url) || isLikelyEmbedUrl(url)

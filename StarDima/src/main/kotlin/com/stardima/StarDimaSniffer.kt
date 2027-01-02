@@ -35,21 +35,21 @@ internal val SNIFF_SCRIPT = """
                 });
             } catch (_) {}
         }
-        if (phase === 0) {
-            clickAll('.vjs-big-play-button,.jw-icon-display,.play-button,.btn-play,.pd-play,[class*=play-button],[class*=big-play],button[aria-label*=Play],button[aria-label*=play],[data-play],[data-url]');
-            clickByText(/^(\u0627\u0636\u063a\u0637 \u0644\u0644\u062a\u0634\u063a\u064a\u0644|\u062a\u0634\u063a\u064a\u0644|\u0634\u0627\u0647\u062f \u0627\u0644\u0622\u0646|Play|Play now|Watch|Watch now)$/i);
-        } else {
+        // Always try the play button; the page may still be loading early on.
+        clickAll('.vjs-big-play-button,.jw-icon-display,.play-button,.btn-play,.pd-play,[class*=play-button],[class*=big-play],button[aria-label*=Play],button[aria-label*=play],[data-play],[data-url]');
+        clickByText(/^(اضغط للتشغيل|تشغيل|شاهد الآن|Play|Play now|Watch|Watch now)$/i);
+        if (phase > 0) {
             var servers = [];
             try {
                 servers = Array.prototype.filter.call(
                     document.querySelectorAll('button,[role=button],a,li,div,span'),
                     function(e) {
-                        return e.children.length === 0 && /^(Server|\u0633\u064a\u0631\u0641\u0631|\u0633\u064a\u0631\u0641\u0631\u0627\u062a|\u0633\u064a\u0631\u0641\u0631 \u0631\u0642\u0645)\s*\d+$/i.test((e.textContent || '').trim());
+                        return e.children.length === 0 && /^(Server|سيرفر|سيرفرات|سيرفر رقم)\s*\d+$/i.test((e.textContent || '').trim());
                     }
                 );
             } catch (_) {}
-            if (servers.length > phase) {
-                try { servers[phase].click(); } catch (_) {}
+            if (servers.length >= phase) {
+                try { servers[phase - 1].click(); } catch (_) {}
             }
         }
         try {
