@@ -36,7 +36,7 @@ object CfxSolver {
     private var appContext: Context? = null
 
     @Volatile
-    private var currentActivity: Activity? = null
+    internal var currentActivity: Activity? = null
 
     private val callbacksAttached = AtomicBoolean(false)
     private val busy = AtomicBoolean(false)
