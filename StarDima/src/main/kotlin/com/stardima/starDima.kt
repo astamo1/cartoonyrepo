@@ -5,6 +5,7 @@ package com.stardima
 import android.util.Log
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import kotlinx.coroutines.withTimeoutOrNull
 
 class StarDima : MainAPI() {
     override var mainUrl = "https://www.stardima.com"
@@ -36,6 +37,8 @@ class StarDima : MainAPI() {
     internal fun isMovie(url: String)  = url.contains("/movie/")
     internal fun isTvShow(url: String) = url.contains("/tvshow/")
 
+    // ─── main/search ──────────────────────────────────────────────────────────
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val key = request.data
         val url = when {
@@ -61,6 +64,7 @@ class StarDima : MainAPI() {
             val primary = fetchDocument("$mainUrl/search?query=$enc", mainUrl)
             val first = primary?.let { parseCards(it) } ?: emptyList()
             if (first.isNotEmpty()) return first
+
             val fallback = fetchDocument("$mainUrl/search?q=$enc", mainUrl)
             fallback?.let { parseCards(it) } ?: emptyList()
         } catch (t: Throwable) {
@@ -68,6 +72,8 @@ class StarDima : MainAPI() {
             emptyList()
         }
     }
+
+    // ─── load ─────────────────────────────────────────────────────────────────
 
     override suspend fun load(url: String): LoadResponse? {
         return try {
@@ -89,8 +95,11 @@ class StarDima : MainAPI() {
                 }
                 isTvShow(url) -> {
                     val allEpisodes = mutableListOf<Episode>()
+
+                    // Season IDs only exist on the PLAYER page, not the show page.
                     val firstPlayUrl = doc.select("a[href*=/play/]").firstOrNull()
                         ?.attr("abs:href")?.trim()
+
                     val playerDoc = if (!firstPlayUrl.isNullOrBlank()) {
                         try {
                             fetchDocument(firstPlayUrl, mainUrl) ?: doc
@@ -99,7 +108,9 @@ class StarDima : MainAPI() {
                             doc
                         }
                     } else doc
+
                     val seasonIds = extractAllSeasonIds(playerDoc)
+
                     if (seasonIds.isNotEmpty()) {
                         for ((idx, sid) in seasonIds.withIndex()) {
                             val eps = fetchSeasonEpisodes(sid, poster)
@@ -113,9 +124,13 @@ class StarDima : MainAPI() {
                             }
                         }
                     }
+
+                    // HTML fallback: scrape episode links from the player page.
                     if (allEpisodes.isEmpty()) {
                         allEpisodes.addAll(extractEpisodesFromHtml(playerDoc, poster))
                     }
+
+                    // Last resort: at least add the one play link we found.
                     if (allEpisodes.isEmpty() && !firstPlayUrl.isNullOrBlank()) {
                         allEpisodes.add(newEpisode(firstPlayUrl) {
                             name      = "الحلقة 1"
@@ -124,10 +139,12 @@ class StarDima : MainAPI() {
                             posterUrl = poster
                         })
                     }
+
                     if (allEpisodes.isEmpty()) {
                         Log.w("StarDima", "No episodes at all for $url")
                         return null
                     }
+
                     newTvSeriesLoadResponse(title, url, TvType.TvSeries, allEpisodes) {
                         this.posterUrl = poster
                         this.plot      = plot
@@ -141,6 +158,8 @@ class StarDima : MainAPI() {
         }
     }
 
+    // ─── loadLinks ────────────────────────────────────────────────────────────
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -148,11 +167,24 @@ class StarDima : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         Log.d("StarDima", "loadLinks: $data")
+        val started = System.currentTimeMillis()
         try {
             if (collectLinks(data, subtitleCallback, callback)) return true
         } catch (t: Throwable) {
             Log.e("StarDima", "collectLinks: ${t.message}")
         }
-        return loadLinksOld(data, subtitleCallback, callback)
+        // Stay under the app's 2 minute link timeout: give the fallback only
+        // the time that is left.
+        val left = 108_000L - (System.currentTimeMillis() - started)
+        if (left < 8_000L) return false
+        // Plain HTTP fallback: hyperwatching API, data-url buttons, iframes.
+        return withTimeoutOrNull(left) {
+            try {
+                loadLinksOld(data, subtitleCallback, callback)
+            } catch (t: Throwable) {
+                Log.e("StarDima", "loadLinksOld: ${t.message}")
+                false
+            }
+        } ?: false
     }
 }

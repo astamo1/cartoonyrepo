@@ -23,11 +23,13 @@ import kotlin.coroutines.resume
  */
 internal object StarDimaBrowser {
     private val mutex = Mutex()
+
     @Volatile private var view: WebView? = null
+
     @Volatile var userAgent: String = ""
 
     /** HTML of [url] after JavaScript runs, or null on timeout. */
-    suspend fun html(url: String, referer: String? = null, timeoutMs: Long = 45_000L): String? =
+    suspend fun html(url: String, referer: String? = null, timeoutMs: Long = 30_000L): String? =
         mutex.withLock {
             val context = StarDimaPlugin.appContext ?: return null
             try {
@@ -44,7 +46,7 @@ internal object StarDimaBrowser {
     suspend fun sniff(
         url: String,
         referer: String? = null,
-        timeoutMs: Long = 45_000L
+        timeoutMs: Long = 30_000L
     ): SniffResult = mutex.withLock {
         val context = StarDimaPlugin.appContext ?: return@withLock SniffResult(null, emptyList())
         try {
@@ -116,7 +118,8 @@ internal object StarDimaBrowser {
         val deadline = System.currentTimeMillis() + timeoutMs
         var tick = 0
         while (System.currentTimeMillis() < deadline) {
-            delay(1_500L)
+            delay(1_200L)
+            // First press play, then try the next servers if nothing plays.
             val phase = when {
                 tick < 6 -> 0
                 tick < 10 -> 1
@@ -128,18 +131,22 @@ internal object StarDimaBrowser {
             val snapshot = synchronized(captured) { captured.toList() }
 
             var stream: String? = null
+            var hyper = false
             for (raw in snapshot + probe) {
                 val abs = absolutizeUrl(raw) ?: continue
                 found.add(abs)
                 if (stream == null && isMediaFileUrl(abs)) stream = abs
+                if (isHyperUrl(abs)) hyper = true
             }
-            if (stream != null) break
+            // A direct stream or the player link is all we need; stop early.
+            if (stream != null || hyper) break
             tick++
         }
 
         val html = readHtml(webView)
         val snapshot = synchronized(captured) { captured.toList() }
         for (raw in snapshot) absolutizeUrl(raw)?.let { found.add(it) }
+        // Stop the player so it does not keep downloading on the phone.
         try {
             webView.evaluateJavascript(
                 "(function(){try{document.querySelectorAll('video').forEach(function(v){try{v.pause();v.removeAttribute('src');v.load();}catch(_){}})}catch(_){}})()",
@@ -168,6 +175,7 @@ internal object StarDimaBrowser {
         } catch (_: Throwable) {
             return null
         }
+
         val deadline = System.currentTimeMillis() + timeoutMs
         var best = ""
         var last = ""
@@ -176,6 +184,7 @@ internal object StarDimaBrowser {
             val html = readHtml(webView)
             if (html.isNullOrBlank()) continue
             if (html.length > best.length) best = html
+            // A real page stops changing; a challenge page keeps changing.
             if (html == last && !isChallengeHtml(html) && html.length > 1_500) return html
             last = html
             if (!isChallengeHtml(html) && html.length > 2_000) return html
