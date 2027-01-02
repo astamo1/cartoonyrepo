@@ -11,18 +11,18 @@ dependencies {
 }
 
 // Use an integer for version numbers
-version = 14
+version = 15
 
 cloudstream {
     description = "Arabic cartoons, anime, series, and movies from stardima.com"
     authors = listOf("Mehdi Marsaman")
 
     /**
-    * Status int as one of the following:
-    * 0: Down
-    * 1: Ok
-    * 2: Slow
-    * 3: Beta-only
+     * Status int as one of the following:
+     * 0: Down
+     * 1: Ok
+     * 2: Slow
+     * 3: Beta-only
     **/
     status = 1
 
