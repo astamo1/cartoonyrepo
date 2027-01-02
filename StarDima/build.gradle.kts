@@ -7,6 +7,7 @@ android {
 
 dependencies {
     // material is included for completeness; not directly used by plugin logic
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
 
 // Use an integer for version numbers
