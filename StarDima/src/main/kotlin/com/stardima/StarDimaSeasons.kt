@@ -132,14 +132,14 @@ internal suspend fun StarDima.crawlNextEpisodes(
             val doc = fetchDocument(current, showBase) ?: break
             val title = doc.title()
             val m = titleRe.find(title)
-            val season = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-            val epNum = m?.groupValues?.getOrNull(2)?.toIntOrNull() ?: (guard + 1)
+            val seasonNo = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+            val epNo = m?.groupValues?.getOrNull(2)?.toIntOrNull() ?: (guard + 1)
             val epName = title.substringAfter(" - ", "").substringBefore(" | ستارديما").substringBefore(" | STARDIMA").trim()
-                .ifBlank { "الحلقة $epNum" }
+                .ifBlank { "الحلقة $epNo" }
             out.add(newEpisode(current) {
                 name = epName
-                episode = epNum
-                season = season
+                episode = epNo
+                season = seasonNo
                 posterUrl = poster
             })
             guard++
