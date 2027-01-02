@@ -14,7 +14,7 @@ internal suspend fun MainAPI.loadLinksOld(
     callback: (ExtractorLink) -> Unit
 ): Boolean {
     var found = false
-    if (data.contains("hyperwatching.com/iframe/")) {
+    if (isHyperUrl(data)) {
         found = tryHyperwatching(data, subtitleCallback, callback)
         if (found) return true
     }
@@ -25,7 +25,7 @@ internal suspend fun MainAPI.loadLinksOld(
             for (iframe in doc?.select("iframe[src]").orEmpty()) {
                 val src = iframe.attr("abs:src").trim()
                 if (src.isBlank() || !src.startsWith("http") || src == data) continue
-                if (src.contains("hyperwatching.com/iframe/")) {
+                if (isHyperUrl(src)) {
                     if (tryHyperwatching(src, subtitleCallback, callback)) { found = true; break }
                 } else {
                     if (loadExtractor(src, data, subtitleCallback, callback)) { found = true; break }
@@ -35,7 +35,7 @@ internal suspend fun MainAPI.loadLinksOld(
                 for (el in doc?.select("[data-url]").orEmpty()) {
                     val wu = el.attr("data-url").trim()
                     if (!wu.startsWith("http")) continue
-                    if (wu.contains("hyperwatching.com/iframe/")) {
+                    if (isHyperUrl(wu)) {
                         if (tryHyperwatching(wu, subtitleCallback, callback)) { found = true; break }
                     } else {
                         if (loadExtractor(wu, data, subtitleCallback, callback)) { found = true; break }

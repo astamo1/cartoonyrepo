@@ -13,6 +13,7 @@ class StarDimaPlugin : Plugin() {
         runCatching { registerExtractorAPI(StarDimaLuluvdoExtractor()) }
         runCatching { registerExtractorAPI(UqloadExtractor()) }
         runCatching { registerExtractorAPI(StreamHgExtractor()) }
+        runCatching { registerExtractorAPI(MixdropExtractor()) }
         registerMainAPI(StarDima())
     }
 
