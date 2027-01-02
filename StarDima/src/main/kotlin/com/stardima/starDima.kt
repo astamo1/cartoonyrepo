@@ -115,7 +115,8 @@ class StarDima : MainAPI() {
                     // Ordered store keyed by episode page URL so every source merges.
                     val store = LinkedHashMap<String, RawEpisode>()
                     fun remember(href: String, name: String?, seasonNo: Int?, epNo: Int?) {
-                        val key = stripQuery(href).trimEnd('/')
+                        val abs = absolutizeUrl(href) ?: return
+                        val key = stripQuery(abs).trimEnd('/')
                         if (!key.startsWith("http")) return
                         val cleanName = name?.trim().orEmpty()
                         if (store.containsKey(key)) return
@@ -212,8 +213,10 @@ class StarDima : MainAPI() {
     ): Boolean {
         Log.d("StarDima", "loadLinks: $data")
         val started = System.currentTimeMillis()
+        // Episodes can carry a relative link (/tvshow/.../play/123): make it absolute.
+        val link = absolutizeUrl(data) ?: data
         try {
-            if (collectLinks(data, subtitleCallback, callback)) return true
+            if (collectLinks(link, subtitleCallback, callback)) return true
         } catch (t: Throwable) {
             Log.e("StarDima", "collectLinks: ${t.message}")
         }
@@ -224,7 +227,7 @@ class StarDima : MainAPI() {
         // Plain HTTP fallback: hyperwatching API, data-url buttons, iframes.
         return withTimeoutOrNull(left) {
             try {
-                loadLinksOld(data, subtitleCallback, callback)
+                loadLinksOld(link, subtitleCallback, callback)
             } catch (t: Throwable) {
                 Log.e("StarDima", "loadLinksOld: ${t.message}")
                 false

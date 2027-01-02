@@ -98,7 +98,7 @@ internal fun parseHyperServers(html: String): List<Pair<String, String>> {
         if (clean.isEmpty() || out.any { it.first == clean }) return
         out.add(clean to name.trim().ifBlank { "Server" })
     }
-    val jsonText = Regex("""data-page="([^"]*)"""").find(html)?.groupValues?.get(1)
+    val jsonText = Regex("""data-page="([^"]*)""").find(html)?.groupValues?.get(1)
         ?.replace("&quot;", "\"")
         ?.replace("&#039;", "'")
         ?.replace("&amp;", "&")
@@ -166,6 +166,8 @@ private suspend fun MainAPI.tryServer(
                 UqloadExtractor().getUrl(watchUrl, referer, subtitleCallback, emit)
             lower.contains("hgcloud") || lower.contains("streamhg") || lower.contains("vibuxer") ->
                 StreamHgExtractor().getUrl(watchUrl, referer, subtitleCallback, emit)
+            lower.contains("mixdrop") || lower.contains("mxdrop") ->
+                MixdropExtractor().getUrl(watchUrl, referer, subtitleCallback, emit)
             else -> loadExtractor(watchUrl, referer, subtitleCallback, emit)
         }
     }
